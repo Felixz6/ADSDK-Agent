@@ -11,23 +11,37 @@ from __future__ import annotations
 
 import os
 import signal
-import socket
 import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, TextIO
 
-from app.config import MITM_PORT_END, MITM_PORT_START
 from app.core.clock import utc_now
 from app.core.device import DeviceContext
-from app.frida.traffic_diagnostics import summarize_proc_net
 from app.tools.utils import run_cmd
+from app.traffic.device_proxy import (
+    CommandRunner,
+    apply_device_proxy,
+    probe_proxy_reachable,
+    read_device_proxy,
+    resolve_target_uid,
+    restore_device_proxy,
+    snapshot_network_observation,
+)
+from app.traffic.port_pool import (
+    DEFAULT_PORT_POOL,
+    PortAllocationError,
+    PortAvailabilityProbe,
+    PortPool,
+    _default_port_pool,
+    _port_is_available,
+)
 from app.traffic.traffic_events import (
     TrafficCollectionResult,
     load_traffic_jsonl,
@@ -35,9 +49,7 @@ from app.traffic.traffic_events import (
 )
 
 ProcessFactory = Callable[..., subprocess.Popen[str]]
-PortAvailabilityProbe = Callable[[str, int], bool]
 ProcessTreeTerminator = Callable[..., None]
-CommandRunner = Callable[[list[str]], dict[str, Any]]
 
 
 class MitmSessionState(str, Enum):
@@ -50,141 +62,10 @@ class MitmSessionState(str, Enum):
     FAILED = "failed"
 
 
-class PortAllocationError(RuntimeError):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
 class MitmSessionError(RuntimeError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
-
-
-def _port_is_available(host: str, port: int) -> bool:
-    """Probe availability by binding; never connect to or signal an occupant."""
-
-    try:
-        addresses = socket.getaddrinfo(
-            host,
-            port,
-            type=socket.SOCK_STREAM,
-            flags=socket.AI_PASSIVE,
-        )
-    except OSError:
-        return False
-    for family, socktype, protocol, _canonical, address in addresses:
-        try:
-            with socket.socket(family, socktype, protocol) as probe:
-                if family == socket.AF_INET6:
-                    try:
-                        probe.setsockopt(
-                            socket.IPPROTO_IPV6,
-                            socket.IPV6_V6ONLY,
-                            1,
-                        )
-                    except OSError:
-                        pass
-                probe.bind(address)
-                return True
-        except OSError:
-            continue
-    return False
-
-
-class PortPool:
-    """Thread-safe process-local ownership registry for configured ports."""
-
-    def __init__(
-        self,
-        ports: Iterable[int],
-        *,
-        availability_probe: PortAvailabilityProbe = _port_is_available,
-    ) -> None:
-        normalized = tuple(dict.fromkeys(int(port) for port in ports))
-        if not normalized:
-            raise ValueError("port pool must not be empty")
-        if any(port < 1 or port > 65535 for port in normalized):
-            raise ValueError("port pool values must be between 1 and 65535")
-        self.ports = normalized
-        self._availability_probe = availability_probe
-        self._leases: dict[tuple[str, int], str] = {}
-        self._lock = threading.RLock()
-
-    def acquire(
-        self,
-        *,
-        owner_id: str,
-        host: str,
-        requested_port: int | None = None,
-    ) -> int:
-        candidates = (requested_port,) if requested_port is not None else self.ports
-        if requested_port is not None and requested_port not in self.ports:
-            raise PortAllocationError(
-                "mitm_port_not_configured",
-                "requested mitm port is outside the configured pool",
-            )
-
-        occupied_count = 0
-        leased_count = 0
-        with self._lock:
-            for port in candidates:
-                key = (host, port)
-                current_owner = self._leases.get(key)
-                if current_owner is not None:
-                    if current_owner == owner_id:
-                        return port
-                    leased_count += 1
-                    continue
-                if not self._availability_probe(host, port):
-                    occupied_count += 1
-                    continue
-                self._leases[key] = owner_id
-                return port
-
-        if requested_port is not None and leased_count:
-            raise PortAllocationError(
-                "mitm_resource_busy",
-                "requested mitm port is leased by another session",
-            )
-        if requested_port is not None and occupied_count:
-            raise PortAllocationError(
-                "mitm_port_in_use",
-                "requested mitm port has an unknown occupant",
-            )
-        if occupied_count and not leased_count and len(candidates) == 1:
-            raise PortAllocationError(
-                "mitm_port_in_use",
-                "configured mitm port has an unknown occupant",
-            )
-        raise PortAllocationError(
-            "mitm_no_available_port",
-            "no configured mitm port is available",
-        )
-
-    def release(self, *, owner_id: str, host: str, port: int) -> bool:
-        """Release only an exact owner match."""
-
-        key = (host, port)
-        with self._lock:
-            if self._leases.get(key) != owner_id:
-                return False
-            del self._leases[key]
-            return True
-
-    def owner(self, *, host: str, port: int) -> str | None:
-        with self._lock:
-            return self._leases.get((host, port))
-
-
-def _default_port_pool() -> PortPool:
-    return PortPool(range(MITM_PORT_START, MITM_PORT_END + 1))
-
-
-# A global *resource manager* is intentional; no process, file handle, or
-# "current session" is stored globally.
-DEFAULT_PORT_POOL = _default_port_pool()
 
 
 def terminate_process_tree(
@@ -752,79 +633,45 @@ class MitmSession:
         return "\n".join(lines[-max_lines:])[-max_chars:]
 
     def _probe_proxy_reachable(self) -> None:
-        """Device→proxy TCP probe run while the proxy is applied.
-
-        Reachability is judged by the connect result only (the proxy is an
-        HTTP server and will not echo). ``nc`` missing on the device marks the
-        probe unavailable instead of claiming unreachability.
-        """
+        """Device→proxy TCP probe run while the proxy is applied."""
 
         if self.device_proxy_host is None or self.listen_port is None:
             return
-        result = self.command_runner(
-            self.device.adb_command(
-                "shell",
-                "echo",
-                "PING",
-                "|",
-                "nc",
-                "-w",
-                "3",
-                self.device_proxy_host,
-                str(self.listen_port),
-            )
+        available, reachable = probe_proxy_reachable(
+            self.device,
+            self.command_runner,
+            host=self.device_proxy_host,
+            port=self.listen_port,
         )
-        combined = f"{result.get('stderr') or ''}".casefold()
-        if result.get("returncode") == 127 or "not found" in combined:
-            self.proxy_probe_available = False
-            self.proxy_reachable = None
-            return
-        self.proxy_reachable = result.get("returncode") == 0
+        self.proxy_probe_available = available
+        self.proxy_reachable = reachable
 
     def _resolve_target_uid(self) -> int | None:
         """Resolve the target package uid from /proc (no cached state)."""
 
         if not self.package_name:
             return None
-        pid_result = self.command_runner(
-            self.device.adb_command("shell", "pidof", self.package_name)
+        return resolve_target_uid(
+            self.device,
+            self.command_runner,
+            package_name=self.package_name,
         )
-        pid_text = str(pid_result.get("stdout") or "").strip().split()
-        if not pid_text or not pid_text[0].isdigit():
-            return None
-        status_result = self.command_runner(
-            self.device.adb_command("shell", "cat", f"/proc/{pid_text[0]}/status")
-        )
-        for line in str(status_result.get("stdout") or "").splitlines():
-            if line.startswith("Uid:"):
-                fields = line.split()
-                if len(fields) >= 2 and fields[1].isdigit():
-                    return int(fields[1])
-        return None
 
     def _snapshot_network_observation(self) -> None:
         """Summarize /proc/net tables into counts/booleans at window end."""
 
-        tables: dict[str, str | None] = {}
-        for name in ("tcp", "tcp6", "udp", "udp6"):
-            result = self.command_runner(
-                self.device.adb_command("shell", "cat", f"/proc/net/{name}")
-            )
-            tables[name] = (
-                str(result.get("stdout") or "") if result.get("returncode") == 0 else None
-            )
-        summary = summarize_proc_net(**tables)
-        summary["target_uid"] = self._resolve_target_uid()
-        self.network_observation = summary
+        self.network_observation = snapshot_network_observation(
+            self.device,
+            self.command_runner,
+            package_name=self.package_name,
+        )
 
     def _configure_device_proxy(self) -> None:
         if self.device_proxy_configured:
             return
         assert self.listen_port is not None
-        current = self.command_runner(
-            self.device.adb_command("shell", "settings", "get", "global", "http_proxy")
-        )
-        if current.get("returncode") != 0:
+        ok, original = read_device_proxy(self.device, self.command_runner)
+        if not ok:
             self._set_failure(
                 "device_proxy_read_failed",
                 "device proxy value could not be read",
@@ -833,12 +680,9 @@ class MitmSession:
                 "device_proxy_read_failed",
                 "device proxy value could not be read",
             )
-        self.original_device_proxy = str(current.get("stdout") or "").strip()
+        self.original_device_proxy = original
         target = f"{self.device_proxy_host}:{self.listen_port}"
-        updated = self.command_runner(
-            self.device.adb_command("shell", "settings", "put", "global", "http_proxy", target)
-        )
-        if updated.get("returncode") != 0:
+        if not apply_device_proxy(self.device, self.command_runner, target=target):
             self._set_failure(
                 "device_proxy_config_failed",
                 "device proxy could not be configured",
@@ -853,15 +697,11 @@ class MitmSession:
     def _restore_device_proxy(self) -> bool:
         if not self.device_proxy_configured:
             return True
-        original = self.original_device_proxy
-        if original and original.casefold() != "null":
-            command = self.device.adb_command(
-                "shell", "settings", "put", "global", "http_proxy", original
-            )
-        else:
-            command = self.device.adb_command("shell", "settings", "delete", "global", "http_proxy")
-        result = self.command_runner(command)
-        restored = result.get("returncode") == 0
+        restored = restore_device_proxy(
+            self.device,
+            self.command_runner,
+            original=self.original_device_proxy,
+        )
         self.device_proxy_restored = restored
         if restored:
             self.device_proxy_configured = False
@@ -948,3 +788,20 @@ class MitmSession:
             "error_code": self.error_code,
             "error": self.error_message,
         }
+
+
+__all__ = [
+    "CommandRunner",
+    "DEFAULT_PORT_POOL",
+    "MitmSession",
+    "MitmSessionError",
+    "MitmSessionState",
+    "PortAllocationError",
+    "PortAvailabilityProbe",
+    "PortPool",
+    "ProcessFactory",
+    "ProcessTreeTerminator",
+    "_default_port_pool",
+    "_port_is_available",
+    "terminate_process_tree",
+]

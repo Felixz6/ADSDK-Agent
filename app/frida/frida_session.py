@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import importlib
-import json
 import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from enum import Enum
+from datetime import datetime
 from pathlib import Path
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar
 
 from app.core.device import DeviceContext
 from app.core.redaction import Redactor
@@ -23,86 +20,28 @@ from app.orchestration.timeline_rules import (
 )
 from app.tools.utils import run_cmd
 
+from ._session_controls import (
+    build_script_source,
+    emit_collection_started as _emit_collection_started,
+    emit_consent as _emit_consent,
+    emit_control_event as _emit_control_event,
+    estimated_device_monotonic_ms as _estimated_device_monotonic_ms_fn,
+    handle_frida_message,
+)
+from ._session_protocol import (
+    FridaAdapter,
+    FridaSessionError,
+    FridaSessionState,
+    PythonFridaAdapter,
+    _classify_frida_exception,
+    _safe_datetime,
+    build_session_status,
+    normalize_frida_crash,
+)
 from .frida_events import (
     FridaControlEvent,
-    FridaEventValidationError,
-    FridaStructuredEvent,
     StructuredEventWriter,
-    safe_message_type,
-    unwrap_frida_message,
 )
-
-
-class FridaSessionState(str, Enum):
-    CREATED = "created"
-    STARTING = "starting"
-    WAITING_READY = "waiting_ready"
-    READY = "ready"
-    COLLECTING = "collecting"
-    STOPPING = "stopping"
-    STOPPED = "stopped"
-    FAILED = "failed"
-
-
-class FridaSessionError(RuntimeError):
-    """Lifecycle failure with a stable, report-safe error code."""
-
-    def __init__(self, code: str, message: str):
-        self.code = code
-        super().__init__(f"{code}: {message}")
-
-
-def _classify_frida_exception(exc: BaseException, fallback: str) -> str:
-    text = str(exc).casefold()
-    if any(
-        marker in text
-        for marker in (
-            "need gadget",
-            "frida gadget",
-            "server is not running",
-            "unable to connect to remote frida-server",
-            "connection refused",
-            "connection closed",
-        )
-    ):
-        return "frida_server_unavailable"
-    if "version" in text and any(
-        marker in text for marker in ("mismatch", "incompatible", "different", "protocol")
-    ):
-        return "frida_version_mismatch"
-    if any(
-        marker in text
-        for marker in (
-            "device not found",
-            "unable to find device",
-            "device is gone",
-            "no such device",
-        )
-    ):
-        return "frida_device_not_found"
-    return fallback
-
-
-class FridaAdapter(Protocol):
-    def get_device(self, serial: str, timeout_seconds: float) -> Any: ...
-
-
-class PythonFridaAdapter:
-    """Lazy adapter around the optional ``frida`` Python package."""
-
-    def get_device(self, serial: str, timeout_seconds: float) -> Any:
-        frida = importlib.import_module("frida")
-        manager = frida.get_device_manager()
-        timeout_ms = max(0, int(timeout_seconds * 1000))
-        return manager.get_device(serial, timeout=timeout_ms)
-
-
-def _safe_datetime(value: str) -> datetime:
-    text = value[:-1] + "+00:00" if value.endswith("Z") else value
-    parsed = datetime.fromisoformat(text)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 @dataclass
@@ -256,35 +195,17 @@ class FridaSession:
                 self._ready_signal.set()
 
     def _script_source(self) -> str:
-        if not self.script_path.is_file():
-            self._raise_failure(
-                "hook_load_failed",
-                "Frida script is missing",
-            )
         try:
-            source = self.script_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
-            self._set_failure(
-                "hook_load_failed",
-                "Frida script could not be read",
+            return build_script_source(
+                self.script_path,
+                run_id=self.run_id,
+                session_id=self.session_id,
+                package_name=self.package_name,
             )
-            raise FridaSessionError(
-                "hook_load_failed",
-                "Frida script could not be read",
-            ) from exc
-
-        context = json.dumps(
-            {
-                "protocol_version": "1.0",
-                "schema_version": "1.0",
-                "run_id": self.run_id,
-                "session_id": self.session_id,
-                "process_name": self.package_name,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        return f"globalThis.__ADSDK_CONTEXT__ = Object.freeze({context});\n" + source
+        except FridaSessionError as exc:
+            message = str(exc).split(": ", 1)[1] if ": " in str(exc) else str(exc)
+            self._set_failure(exc.code, message)
+            raise
 
     def spawn(self) -> int:
         """Select the exact DeviceContext serial and spawn the app suspended."""
@@ -467,25 +388,7 @@ class FridaSession:
 
     @staticmethod
     def _normalize_crash(crash: Any) -> dict[str, Any] | None:
-        if crash is None:
-            return None
-        if isinstance(crash, dict):
-            return dict(crash)
-        for method_name in ("model_dump", "to_dict"):
-            method = getattr(crash, method_name, None)
-            if callable(method):
-                try:
-                    value = method()
-                except Exception:
-                    continue
-                if isinstance(value, dict):
-                    return dict(value)
-        value: dict[str, Any] = {}
-        for name in ("summary", "report", "description", "message", "parameters"):
-            item = getattr(crash, name, None)
-            if item is not None:
-                value[name] = item
-        return value or {"summary": str(crash)}
+        return normalize_frida_crash(crash)
 
     def _on_detached(
         self,
@@ -535,96 +438,7 @@ class FridaSession:
             self._ready_signal.set()
 
     def _on_message(self, message: Any, _data: Any) -> None:
-        message_type = safe_message_type(message.get("type")) if isinstance(message, dict) else None
-        try:
-            model = unwrap_frida_message(
-                message,
-                run_id=self.run_id,
-                session_id=self.session_id,
-                redactor=self._redactor,
-            )
-        except FridaEventValidationError as exc:
-            self._record_protocol_error(
-                exc.code,
-                message_type=message_type,
-            )
-            return
-
-        if self.pid is not None and model.pid not in {0, self.pid}:
-            self._record_protocol_error(
-                "pid_mismatch",
-                message_type=model.type,
-            )
-            return
-
-        if isinstance(model, FridaStructuredEvent):
-            if self._ready_control is None:
-                self._record_protocol_error(
-                    "event_before_ready",
-                    message_type=model.type,
-                )
-                return
-            self._writer.append(model)
-            return
-
-        if model.event == "hook_ready":
-            with self._lock:
-                if self.state not in {
-                    FridaSessionState.STARTING,
-                    FridaSessionState.WAITING_READY,
-                }:
-                    self._record_protocol_error(
-                        "unexpected_hook_ready",
-                        message_type=model.type,
-                    )
-                    return
-                self._writer.append(model)
-                self._ready_control = model
-                self._device_ready_monotonic_ms = model.monotonic_ms
-                ready_mark = self.timeline.mark_hook_ready()
-                self._host_ready_monotonic_ms = ready_mark.monotonic_ms
-                self.ready_at = _safe_datetime(model.timestamp_utc)
-                self.installed_hooks = list(model.installed_hooks)
-                self.failed_hooks = list(model.failed_hooks)
-                self.state = FridaSessionState.READY
-                self._ready_signal.set()
-            return
-
-        if model.event == "hook_status":
-            self._writer.append(model)
-            self.installed_hooks = list(model.installed_hooks)
-            self.failed_hooks = list(model.failed_hooks)
-            return
-
-        if model.event == "consent_granted":
-            if self._existing_control("consent_granted") is not None:
-                self._record_protocol_error(
-                    "duplicate_consent_control",
-                    message_type=model.type,
-                )
-                self._consent_signal.set()
-                return
-            self._writer.append(model)
-            if self.timeline.collection_started_at is not None:
-                self.timeline.mark_consent()
-            self._consent_signal.set()
-            return
-
-        if model.event == "collection_started":
-            if self._existing_control("collection_started") is not None:
-                self._record_protocol_error(
-                    "duplicate_collection_control",
-                    message_type=model.type,
-                )
-                self._collection_signal.set()
-                return
-            self._writer.append(model)
-            if self.timeline.collection_started_at is None:
-                self.timeline.mark_collection_started()
-            self._collection_signal.set()
-            return
-
-        self._writer.append(model)
+        handle_frida_message(self, message, _data)
 
     def wait_ready(
         self,
@@ -739,13 +553,7 @@ class FridaSession:
         )
 
     def _estimated_device_monotonic_ms(self) -> float:
-        if self._device_ready_monotonic_ms is None or self._host_ready_monotonic_ms is None:
-            raise FridaSessionError(
-                "frida_protocol_error",
-                "Device monotonic baseline is unavailable",
-            )
-        host_now_ms = float(self.clock.monotonic()) * 1000.0
-        return self._device_ready_monotonic_ms + host_now_ms - self._host_ready_monotonic_ms
+        return _estimated_device_monotonic_ms_fn(self)
 
     def _existing_control(self, event: str) -> FridaControlEvent | None:
         for item in reversed(self._writer.control_events):
@@ -756,58 +564,7 @@ class FridaSession:
     def emit_collection_started(self) -> FridaControlEvent:
         """Persist the collection baseline in the same device-time stream."""
 
-        existing = self._existing_control("collection_started")
-        if existing is not None:
-            return existing
-        if (
-            self.state
-            not in {
-                FridaSessionState.READY,
-                FridaSessionState.COLLECTING,
-            }
-            or self.pid is None
-        ):
-            raise FridaSessionError(
-                "frida_protocol_error",
-                "Collection-start control requires hook_ready",
-            )
-
-        mark = self.timeline.collection_started_at or self.timeline.mark_collection_started()
-
-        exports = getattr(self._script, "exports_sync", None)
-        if exports is not None:
-            method = getattr(exports, "emit_collection_started", None)
-            if method is None:
-                method = getattr(exports, "emitCollectionStarted", None)
-            if callable(method):
-                try:
-                    method("frida_session")
-                    if self._collection_signal.wait(0.25):
-                        existing = self._existing_control("collection_started")
-                        if existing is not None:
-                            return existing
-                except Exception:
-                    pass
-
-        payload = {
-            "protocol_version": "1.0",
-            "schema_version": "1.0",
-            "type": "control",
-            "event": "collection_started",
-            "event_id": str(uuid.uuid4()),
-            "run_id": self.run_id,
-            "session_id": self.session_id,
-            "timestamp_utc": mark.to_dict()["timestamp_utc"],
-            "monotonic_ms": self._estimated_device_monotonic_ms(),
-            "pid": self.pid,
-            "source": "frida_session",
-            "metadata": {
-                "monotonic_source": "hook_ready_offset",
-            },
-        }
-        model = self._writer.append(payload)
-        assert isinstance(model, FridaControlEvent)
-        return model
+        return _emit_collection_started(self)
 
     def emit_consent(
         self,
@@ -816,57 +573,7 @@ class FridaSession:
     ) -> FridaControlEvent:
         """Emit the one consent boundary in the device-monotonic event stream."""
 
-        if self.state is not FridaSessionState.COLLECTING or self.pid is None:
-            raise FridaSessionError(
-                "frida_protocol_error",
-                "Consent requires an active collection",
-            )
-        existing = self._existing_control("consent_granted")
-        if existing is not None:
-            return existing
-
-        # If the script exposes an RPC control method, it stamps the event on
-        # the device.  The fallback maps the ready device timestamp through
-        # host monotonic elapsed time and remains immune to wall-clock jumps.
-        rpc_emitted = False
-        exports = getattr(self._script, "exports_sync", None)
-        if exports is not None:
-            method = getattr(exports, "emit_consent", None)
-            if method is None:
-                method = getattr(exports, "emitConsent", None)
-            if callable(method):
-                try:
-                    method(source)
-                    rpc_emitted = self._consent_signal.wait(0.25)
-                except Exception:
-                    rpc_emitted = False
-
-        if rpc_emitted:
-            existing = self._existing_control("consent_granted")
-            if existing is not None:
-                return existing
-
-        mark = self.timeline.mark_consent()
-        payload = {
-            "protocol_version": "1.0",
-            "schema_version": "1.0",
-            "type": "control",
-            "event": "consent_granted",
-            "event_id": str(uuid.uuid4()),
-            "run_id": self.run_id,
-            "session_id": self.session_id,
-            "timestamp_utc": mark.to_dict()["timestamp_utc"],
-            "monotonic_ms": self._estimated_device_monotonic_ms(),
-            "pid": self.pid,
-            "source": source,
-            "metadata": {
-                "monotonic_source": "hook_ready_offset",
-            },
-        }
-        model = self._writer.append(payload)
-        assert isinstance(model, FridaControlEvent)
-        self._consent_signal.set()
-        return model
+        return _emit_consent(self, source=source)
 
     def emit_control_event(
         self,
@@ -874,22 +581,7 @@ class FridaSession:
     ) -> FridaControlEvent:
         """Route coordinator controls through the session time authority."""
 
-        name = event.get("event")
-        if name == "collection_started":
-            return self.emit_collection_started()
-        if name == "consent_granted":
-            source = event.get("source")
-            return self.emit_consent(
-                source=(
-                    source.strip()
-                    if isinstance(source, str) and source.strip()
-                    else "configured_delay"
-                )
-            )
-        raise FridaSessionError(
-            "frida_protocol_error",
-            "Unsupported lifecycle control event",
-        )
+        return _emit_control_event(self, event)
 
     record_control_event = emit_control_event
     append_control_event = emit_control_event
@@ -900,35 +592,7 @@ class FridaSession:
         return self._writer.write_events_json(output_path)
 
     def to_status(self) -> dict[str, Any]:
-        return {
-            "run_id": self.run_id,
-            "session_id": self.session_id,
-            "state": self.state.value,
-            "package_name": self.package_name,
-            "device": self.device.to_public_dict(),
-            "pid": self.pid,
-            "error_code": self.error_code,
-            "error": self.error_message,
-            "detached_reason": self.detached_reason,
-            "crash": self.crash,
-            "post_resume_survival_ms": self.post_resume_survival_ms,
-            "attach_started_at": (
-                self.attach_started_at.astimezone(UTC).isoformat()
-                if self.attach_started_at is not None
-                else None
-            ),
-            "attach_completed_at": (
-                self.attach_completed_at.astimezone(UTC).isoformat()
-                if self.attach_completed_at is not None
-                else None
-            ),
-            "event_log_path": self.event_log_path.name,
-            "valid_event_count": len(self._writer.valid_events),
-            "protocol_error_count": len(self._writer.protocol_errors),
-            "installed_hooks": list(self.installed_hooks),
-            "failed_hooks": list(self.failed_hooks),
-            "timestamps": self.timestamps,
-        }
+        return build_session_status(self)
 
     def _cleanup_owned_resources(self) -> None:
         errors: list[str] = []
@@ -1028,3 +692,14 @@ class FridaSession:
         else:
             self.state = FridaSessionState.STOPPED
         return True
+
+
+__all__ = [
+    "FridaAdapter",
+    "FridaSession",
+    "FridaSessionError",
+    "FridaSessionState",
+    "PythonFridaAdapter",
+    "_classify_frida_exception",
+    "_safe_datetime",
+]
