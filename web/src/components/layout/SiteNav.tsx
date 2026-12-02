@@ -1,6 +1,20 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
-import { Sun, Moon, ShieldCheck, Plus, Menu, X, ChevronDown } from 'lucide-react'
+import {
+  Sun,
+  Moon,
+  ShieldCheck,
+  Plus,
+  Menu,
+  X,
+  ChevronDown,
+  FileSearch,
+  Activity,
+  Network,
+  GitCompareArrows,
+  Cpu,
+  Settings,
+} from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useServiceHealth } from '@/hooks/useApi'
 import { useUIStore } from '@/stores/uiStore'
@@ -16,17 +30,17 @@ const MORE_GROUPS = [
   {
     title: '分析视图',
     items: [
-      { to: '/static', label: '静态分析' },
-      { to: '/dynamic', label: '动态分析' },
-      { to: '/traffic', label: '网络外发' },
-      { to: '/comparisons', label: '版本对比' },
+      { to: '/static', label: '静态分析', desc: 'Manifest 与 SDK', icon: FileSearch },
+      { to: '/dynamic', label: '动态分析', desc: '同意前后行为取证', icon: Activity },
+      { to: '/traffic', label: '网络外发', desc: '流量捕获与域名', icon: Network },
+      { to: '/comparisons', label: '版本对比', desc: '跨版本权限与风险', icon: GitCompareArrows },
     ],
   },
   {
     title: '系统',
     items: [
-      { to: '/environment', label: '环境检测' },
-      { to: '/settings', label: '设置' },
+      { to: '/environment', label: '环境检测', desc: 'ADB / Frida / mitm', icon: Cpu },
+      { to: '/settings', label: '设置', desc: 'AI 模型与偏好', icon: Settings },
     ],
   },
 ]
@@ -253,19 +267,32 @@ export function SiteNav() {
                     {MORE_GROUPS.map((group) => (
                       <div key={group.title} className="nav-more-group">
                         <p className="nav-more-group-title">{group.title}</p>
-                        {group.items.map((item) => (
-                          <NavLink
-                            key={item.to}
-                            to={item.to}
-                            role="menuitem"
-                            className={({ isActive }) =>
-                              isActive ? 'nav-more-item nav-more-item-active' : 'nav-more-item'
-                            }
-                            onClick={() => setMoreOpen(false)}
-                          >
-                            {item.label}
-                          </NavLink>
-                        ))}
+                        <div className="nav-more-list">
+                          {group.items.map((item) => {
+                            const Icon = item.icon
+                            return (
+                              <NavLink
+                                key={item.to}
+                                to={item.to}
+                                role="menuitem"
+                                className={({ isActive }) =>
+                                  isActive ? 'nav-more-item nav-more-item-active' : 'nav-more-item'
+                                }
+                                onClick={() => setMoreOpen(false)}
+                              >
+                                <span className="nav-more-item-icon" aria-hidden="true">
+                                  <Icon size={15} strokeWidth={2} />
+                                </span>
+                                <span className="nav-more-item-text">
+                                  <span className="nav-more-item-label">{item.label}</span>
+                                  <span className="nav-more-item-desc" aria-hidden="true">
+                                    {item.desc}
+                                  </span>
+                                </span>
+                              </NavLink>
+                            )
+                          })}
+                        </div>
                       </div>
                     ))}
                   </motion.div>
