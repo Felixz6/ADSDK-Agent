@@ -12,6 +12,7 @@ from app.core.clock import utc_now_iso as utc_now
 from app.tasks.models import (
     TaskListResponse,
     TaskRecord,
+    TaskStatsResponse,
     TaskStepRecord,
 )
 
@@ -316,6 +317,34 @@ class TaskRepository:
             page=page,
             page_size=page_size,
             pages=math.ceil(total / page_size) if total else 0,
+        )
+
+    def get_task_stats(self) -> TaskStatsResponse:
+        with self._connection() as connection:
+            total = int(connection.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
+            status_rows = connection.execute(
+                "SELECT status, COUNT(*) AS cnt FROM tasks GROUP BY status"
+            ).fetchall()
+            type_rows = connection.execute(
+                "SELECT task_type, COUNT(*) AS cnt FROM tasks GROUP BY task_type"
+            ).fetchall()
+            risk_rows = connection.execute(
+                "SELECT risk_level, COUNT(*) AS cnt FROM tasks "
+                "WHERE risk_level IS NOT NULL AND risk_level != '' "
+                "GROUP BY risk_level"
+            ).fetchall()
+            latest_row = connection.execute(
+                "SELECT * FROM tasks "
+                "WHERE risk_level IS NOT NULL AND risk_level != '' "
+                "AND risk_score IS NOT NULL "
+                "ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+        return TaskStatsResponse(
+            total=total,
+            by_status={str(row["status"]): int(row["cnt"]) for row in status_rows},
+            by_type={str(row["task_type"]): int(row["cnt"]) for row in type_rows},
+            by_risk_level={str(row["risk_level"]): int(row["cnt"]) for row in risk_rows},
+            latest_risk_task=self._to_task(latest_row, []) if latest_row is not None else None,
         )
 
     def update_task(self, task_id: str, **changes: Any) -> TaskRecord:

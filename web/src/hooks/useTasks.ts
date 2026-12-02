@@ -18,6 +18,7 @@ import {
   getTaskAIReport,
   getTaskAIRuntimeDiagnostics,
   getTaskReport,
+  getTaskStats,
   getTaskSystemStatus,
   getConsentCheckpoint,
   listComparisons,
@@ -41,6 +42,7 @@ import type {
   TaskListResponse,
   TaskRecord,
   TaskReportResponse,
+  TaskStatsResponse,
   TaskSystemStatus,
 } from '@/types/tasks'
 
@@ -58,6 +60,19 @@ export function useTasks(filters: TaskFilters = {}) {
     staleTime: 2_000,
     refetchInterval: (query) =>
       query.state.data?.items.some((task) => !terminal(task.status)) ? 3_000 : false,
+  })
+}
+
+export function useTaskStats() {
+  return useQuery<TaskStatsResponse, ApiError>({
+    queryKey: ['tasks', 'stats'],
+    queryFn: ({ signal }) => getTaskStats(signal),
+    staleTime: 2_000,
+    refetchInterval: (query) => {
+      const byStatus = query.state.data?.by_status
+      if (!byStatus) return false
+      return (byStatus.running ?? 0) + (byStatus.queued ?? 0) > 0 ? 3_000 : false
+    },
   })
 }
 

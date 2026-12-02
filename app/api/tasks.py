@@ -35,6 +35,7 @@ from app.tasks.models import (
     TaskListResponse,
     TaskRecord,
     TaskReportResponse,
+    TaskStatsResponse,
     TaskSystemStatus,
 )
 
@@ -84,6 +85,13 @@ def list_tasks(
         page_size=page_size,
         sort=sort,
     )
+
+
+@router.get("/tasks/stats", response_model=TaskStatsResponse)
+def get_task_stats(
+    task_service: TaskService = Depends(get_task_service),
+):
+    return task_service.stats()
 
 
 @router.get("/tasks/system/status", response_model=TaskSystemStatus)

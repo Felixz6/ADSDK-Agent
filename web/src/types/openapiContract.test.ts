@@ -20,6 +20,7 @@ import type {
   TaskListResponse,
   TaskRecord,
   TaskReportResponse,
+  TaskStatsResponse,
   TaskStep,
   TaskSystemStatus,
 } from './tasks'
@@ -38,6 +39,7 @@ describe('OpenAPI contract alignment', () => {
     expectTypeOf<'report'>().toMatchTypeOf<keyof TaskReportResponse>()
     expectTypeOf<'report'>().toMatchTypeOf<keyof Schemas['TaskReportResponse']>()
     expectTypeOf<TaskSystemStatus>().toMatchTypeOf<Schemas['TaskSystemStatus']>()
+    expectTypeOf<TaskStatsResponse>().toMatchTypeOf<Schemas['TaskStatsResponse']>()
     expectTypeOf<ConsentCheckpointState>().toMatchTypeOf<Schemas['ConsentCheckpointState']>()
     expectTypeOf<ComparisonResult>().toMatchTypeOf<Schemas['ComparisonResult']>()
     expectTypeOf<AIStatusResponse>().toMatchTypeOf<Schemas['AIStatusResponse']>()

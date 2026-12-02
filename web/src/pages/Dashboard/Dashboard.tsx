@@ -17,7 +17,7 @@ import { StatusBadge } from '@/components/common/StatusBadge'
 import { RiskBadge } from '@/components/common/RiskBadge'
 import { EmptyState } from '@/components/common/States'
 import { useServiceHealth } from '@/hooks/useApi'
-import { useTasks } from '@/hooks/useTasks'
+import { useTasks, useTaskStats } from '@/hooks/useTasks'
 import { formatDateTime } from '@/utils'
 import { riskBadgeLevel, riskLevelLabel, taskTypeLabel } from '@/utils/taskPresentation'
 import {
@@ -34,25 +34,21 @@ import {
 export default function Dashboard() {
   const navigate = useNavigate()
   const health = useServiceHealth()
-  const tasksQuery = useTasks({ page: 1, page_size: 100 })
-  const tasks = tasksQuery.data?.items ?? []
+  const statsQuery = useTaskStats()
+  const recentQuery = useTasks({ page: 1, page_size: 6 })
+  const stats = statsQuery.data
+  const byStatus = stats?.by_status ?? {}
+  const byType = stats?.by_type ?? {}
+  const byRisk = stats?.by_risk_level ?? {}
 
-  const totals = tasks.reduce(
-    (acc, t) => {
-      acc.total += 1
-      const st = t.status ?? 'unknown'
-      acc[st] = (acc[st] ?? 0) + 1
-      return acc
-    },
-    {
-      total: 0,
-      completed: 0,
-      running: 0,
-      failed: 0,
-      cancelled: 0,
-      queued: 0,
-    } as Record<string, number>,
-  )
+  const totals = {
+    total: stats?.total ?? 0,
+    completed: byStatus.completed ?? 0,
+    running: byStatus.running ?? 0,
+    failed: byStatus.failed ?? 0,
+    cancelled: byStatus.cancelled ?? 0,
+    queued: byStatus.queued ?? 0,
+  }
 
   const chartData = [
     { name: '已完成', value: totals.completed, fill: 'var(--success)' },
@@ -61,22 +57,14 @@ export default function Dashboard() {
     { name: '失败/取消', value: totals.failed + totals.cancelled, fill: 'var(--danger)' },
   ]
 
-  const recent = tasks.slice(0, 6)
-  const riskCounts: Record<'low' | 'medium' | 'high' | 'critical', number> = {
-    low: 0,
-    medium: 0,
-    high: 0,
-    critical: 0,
+  const recent = recentQuery.data?.items ?? []
+  const riskCounts = {
+    low: byRisk.low ?? 0,
+    medium: byRisk.medium ?? 0,
+    high: byRisk.high ?? 0,
+    critical: byRisk.critical ?? 0,
   }
-  for (const task of tasks) {
-    if (task.risk_level && task.risk_level in riskCounts) {
-      riskCounts[task.risk_level as keyof typeof riskCounts] += 1
-    }
-  }
-  const latestRiskTask =
-    tasks.find(
-      (task) => task.risk_level && typeof task.risk_score === 'number',
-    ) ?? null
+  const latestRiskTask = stats?.latest_risk_task ?? null
   const latestRisk = latestRiskTask?.risk_level ?? null
   const highRiskTotal = riskCounts.high + riskCounts.critical
 
@@ -106,14 +94,14 @@ export default function Dashboard() {
         <StatCard
           embedded
           label="静态分析"
-          value={tasks.filter((t) => t.task_type === 'static').length}
+          value={byType.static ?? 0}
           tone="accent"
           icon={<FileSearch size={17} />}
         />
         <StatCard
           embedded
           label="动态分析"
-          value={tasks.filter((t) => t.task_type === 'dynamic').length}
+          value={byType.dynamic ?? 0}
           tone="accent"
           icon={<Activity size={17} />}
         />

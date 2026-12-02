@@ -29,7 +29,22 @@ const COLUMNS = [
   },
 ]
 
-export function SiteFooter() {
+export interface SiteFooterProps {
+  compact?: boolean
+}
+
+export function SiteFooter({ compact = false }: SiteFooterProps) {
+  if (compact) {
+    return (
+      <footer className="site-footer-compact">
+        <div className="site-footer-compact-inner">
+          <span>AdSDK Agent · 仅用于已获得授权的 APK 测试、隐私审计与合规分析。</span>
+          <span>原始敏感标识一律脱敏。未观察到，不等于安全或合规。</span>
+        </div>
+      </footer>
+    )
+  }
+
   return (
     <footer className="site-footer">
       <div className="site-footer-inner">

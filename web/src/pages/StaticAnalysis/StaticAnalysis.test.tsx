@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest'
+import { http, HttpResponse } from 'msw'
 import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import StaticAnalysis from './StaticAnalysis'
 import { renderWithProviders } from '@/test/render'
+import { server } from '@/test/msw-server'
 import { useAnalysisStore } from '@/stores/analysisStore'
 import type { AnalyzeResponse } from '@/types/api'
 
@@ -87,6 +89,57 @@ describe('StaticAnalysis — 无活跃结果空态', () => {
     const { router } = renderWithProviders(<StaticAnalysis />)
     await user.click(screen.getByRole('button', { name: /查看历史/ }))
     expect(router.state.location.pathname).toBe('/tasks')
+  })
+
+  it('无本地结果但有已完成静态任务时，展示最近分析列表并支持点击带 task_id 打开', async () => {
+    server.use(
+      http.get('http://127.0.0.1:8000/tasks', () =>
+        HttpResponse.json({
+          items: [
+            {
+              id: 'static-task-9',
+              task_type: 'static',
+              status: 'completed',
+              apk_path: 'D:/authorized/sample.apk',
+              apk_snapshot_path: null,
+              apk_sha256: null,
+              package_name: 'com.example.sample',
+              app_name: '静态示例',
+              version_name: '1.0',
+              version_code: '1',
+              device_id: null,
+              enable_traffic: false,
+              enable_ui_stimulation: false,
+              progress_percent: 100,
+              current_stage: 'completed',
+              error_code: null,
+              error_message: null,
+              report_json_path: 'output/runs/s9/report.json',
+              report_markdown_path: null,
+              report_html_path: null,
+              risk_score: 20,
+              risk_level: 'low',
+              request_payload: {},
+              created_at: '2026-01-01T00:00:00Z',
+              started_at: '2026-01-01T00:00:00Z',
+              completed_at: '2026-01-01T00:01:00Z',
+              updated_at: '2026-01-01T00:01:00Z',
+              steps: [],
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 5,
+          pages: 1,
+        }),
+      ),
+    )
+    const user = userEvent.setup()
+    const { router } = renderWithProviders(<StaticAnalysis />)
+    expect(await screen.findByText('最近完成的分析')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /静态示例/ }))
+    expect(router.state.location.pathname).toBe('/static')
+    expect(router.state.location.search).toBe('?task_id=static-task-9')
   })
 })
 

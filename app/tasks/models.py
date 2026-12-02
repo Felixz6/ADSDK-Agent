@@ -117,6 +117,14 @@ class TaskSystemStatus(BaseModel):
     occupied_devices: list[str] = Field(default_factory=list)
 
 
+class TaskStatsResponse(BaseModel):
+    total: int = Field(ge=0)
+    by_status: dict[str, int] = Field(default_factory=dict)
+    by_type: dict[str, int] = Field(default_factory=dict)
+    by_risk_level: dict[str, int] = Field(default_factory=dict)
+    latest_risk_task: TaskRecord | None = None
+
+
 class AIStatusResponse(BaseModel):
     """Public AI availability. Never exposes the API key or its length."""
 

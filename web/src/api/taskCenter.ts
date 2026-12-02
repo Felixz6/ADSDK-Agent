@@ -15,6 +15,7 @@ import type {
   TaskListResponse,
   TaskRecord,
   TaskReportResponse,
+  TaskStatsResponse,
   TaskSystemStatus,
 } from '@/types/tasks'
 
@@ -101,6 +102,11 @@ export async function resolveConsentCheckpoint(
 
 export async function getTaskSystemStatus(signal?: AbortSignal): Promise<TaskSystemStatus> {
   const { data } = await api.get<TaskSystemStatus>('/tasks/system/status', { signal })
+  return data
+}
+
+export async function getTaskStats(signal?: AbortSignal): Promise<TaskStatsResponse> {
+  const { data } = await api.get<TaskStatsResponse>('/tasks/stats', { signal })
   return data
 }
 

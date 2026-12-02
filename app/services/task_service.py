@@ -25,6 +25,7 @@ from app.tasks.models import (
     TaskListResponse,
     TaskRecord,
     TaskReportResponse,
+    TaskStatsResponse,
 )
 from app.tasks.runtime import (
     TaskCancelled,
@@ -361,6 +362,9 @@ class TaskService:
 
     def list(self, **filters: Any) -> TaskListResponse:
         return self.repository.list_tasks(**filters)
+
+    def stats(self) -> TaskStatsResponse:
+        return self.repository.get_task_stats()
 
     def cancel(self, task_id: str) -> TaskActionResponse:
         task = self.repository.get_task(task_id)

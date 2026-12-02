@@ -77,6 +77,16 @@ export interface TaskFilters {
 
 export type TaskSystemStatus = RequiredKeys<Schemas['TaskSystemStatus'], 'occupied_devices'>
 
+export type TaskStatsResponse = Omit<
+  RequiredKeys<
+    Schemas['TaskStatsResponse'],
+    'by_status' | 'by_type' | 'by_risk_level' | 'latest_risk_task'
+  >,
+  'latest_risk_task'
+> & {
+  latest_risk_task: TaskRecord | null
+}
+
 // --- AI 编排(M6A)-----------------------------------------------------------
 export type AISynthesisStatus =
   | 'completed'

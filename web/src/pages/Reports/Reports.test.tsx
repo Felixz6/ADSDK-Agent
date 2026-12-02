@@ -134,8 +134,60 @@ describe('Reports — 规则四态计数与渲染', () => {
 })
 
 describe('Reports — 无活跃结果', () => {
-  it('无结果时显示无活跃结果占位', () => {
+  it('无结果时显示通用的报告空态文案，而非误报「尚未进行动态分析」', () => {
     renderWithProviders(<Reports />)
-    expect(screen.getByText(/尚未进行(静态|动态)分析/)).toBeInTheDocument()
+    expect(screen.getByText('暂无可查看的分析报告')).toBeInTheDocument()
+    expect(screen.queryByText(/尚未进行动态分析/)).toBeNull()
+  })
+
+  it('无活跃结果但存在已完成任务时，展示最近完成的分析并支持一键带 task_id 打开', async () => {
+    server.use(
+      http.get('http://127.0.0.1:8000/tasks', () =>
+        HttpResponse.json({
+          items: [
+            {
+              id: 'task-done-1',
+              task_type: 'static',
+              status: 'completed',
+              apk_path: 'D:/authorized/demo.apk',
+              apk_snapshot_path: null,
+              apk_sha256: null,
+              package_name: 'com.example.demo',
+              app_name: '示例应用',
+              version_name: '1.0',
+              version_code: '1',
+              device_id: null,
+              enable_traffic: false,
+              enable_ui_stimulation: false,
+              progress_percent: 100,
+              current_stage: 'completed',
+              error_code: null,
+              error_message: null,
+              report_json_path: 'output/runs/r1/report.json',
+              report_markdown_path: null,
+              report_html_path: null,
+              risk_score: 45,
+              risk_level: 'medium',
+              request_payload: {},
+              created_at: '2026-01-01T00:00:00Z',
+              started_at: '2026-01-01T00:00:00Z',
+              completed_at: '2026-01-01T00:01:00Z',
+              updated_at: '2026-01-01T00:01:00Z',
+              steps: [],
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 5,
+          pages: 1,
+        }),
+      ),
+    )
+    const user = userEvent.setup()
+    const { router } = renderWithProviders(<Reports />)
+    expect(await screen.findByText('最近完成的分析')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /示例应用/ }))
+    expect(router.state.location.pathname).toBe('/reports')
+    expect(router.state.location.search).toBe('?task_id=task-done-1')
   })
 })

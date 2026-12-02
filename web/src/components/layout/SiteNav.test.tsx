@@ -15,14 +15,36 @@ describe('SiteNav 顶部导航栏 (Abdullah 宽幅高对比胶囊体系)', () =>
     expect(screen.getByText('合规审计')).toBeInTheDocument()
   })
 
-  it('渲染主要胶囊导航项', () => {
+  it('渲染主要胶囊导航项与「更多」下拉菜单', () => {
     renderWithProviders(<SiteNav />)
     const mainNav = screen.getByRole('navigation', { name: '主要' })
     expect(within(mainNav).getByText('产品')).toBeInTheDocument()
     expect(within(mainNav).getByText('概览')).toBeInTheDocument()
     expect(within(mainNav).getByText('任务')).toBeInTheDocument()
     expect(within(mainNav).getByText('报告')).toBeInTheDocument()
-    expect(within(mainNav).getByText('环境')).toBeInTheDocument()
+    const moreBtn = within(mainNav).getByRole('button', { name: '更多' })
+    expect(moreBtn).toBeInTheDocument()
+
+    // 点击展开「更多」下拉，展示分析视图与系统入口
+    fireEvent.click(moreBtn)
+    const menu = screen.getByRole('menu', { name: '更多页面' })
+    expect(within(menu).getByRole('menuitem', { name: '静态分析' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '动态分析' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '网络外发' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '版本对比' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '环境检测' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '设置' })).toBeInTheDocument()
+  })
+
+  it('停留在「更多」子页面时胶囊直接显示当前页名称并高亮，且不再渲染第二行子导航', () => {
+    renderWithProviders(<div />, {
+      initialEntries: ['/environment'],
+      extraRoutes: [{ path: '/environment', element: <SiteNav /> }],
+    })
+    const mainNav = screen.getByRole('navigation', { name: '主要' })
+    const moreBtn = within(mainNav).getByRole('button', { name: '环境检测' })
+    expect(moreBtn).toHaveAttribute('data-active', 'true')
+    expect(screen.queryByRole('navigation', { name: '工作区' })).toBeNull()
   })
 
   it('渲染操作区：新建分析按钮与主题切换按钮', () => {

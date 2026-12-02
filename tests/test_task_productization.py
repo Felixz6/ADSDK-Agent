@@ -498,3 +498,56 @@ def test_task_api_stable_errors_and_delete(
     assert invalid_filter.json()["detail"]["code"] == "invalid_status"
     assert deleted.status_code == 204
     service.shutdown()
+
+
+def test_task_stats_endpoint_aggregates_all_tasks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    repository = _repository(tmp_path)
+    repository.create_task(
+        {
+            "id": "t-static-1",
+            "task_type": "static",
+            "status": "completed",
+            "apk_path": "D:/samples/a.apk",
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+    )
+    repository.update_task("t-static-1", risk_score=30, risk_level="low")
+    repository.create_task(
+        {
+            "id": "t-dynamic-1",
+            "task_type": "dynamic",
+            "status": "completed",
+            "apk_path": "D:/samples/b.apk",
+            "created_at": "2026-01-02T00:00:00Z",
+        }
+    )
+    repository.update_task("t-dynamic-1", risk_score=82, risk_level="high")
+    repository.create_task(
+        {
+            "id": "t-failed-1",
+            "task_type": "static",
+            "status": "failed",
+            "apk_path": "D:/samples/c.apk",
+            "created_at": "2026-01-03T00:00:00Z",
+        }
+    )
+    service = TaskService(repository, max_workers=1)
+    monkeypatch.setitem(main_module.app.dependency_overrides, get_task_service, lambda: service)
+    monkeypatch.setitem(
+        main_module.app.dependency_overrides, get_task_repository, lambda: repository
+    )
+    client = TestClient(main_module.app)
+
+    response = client.get("/tasks/stats")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 3
+    assert body["by_status"] == {"completed": 2, "failed": 1}
+    assert body["by_type"] == {"static": 2, "dynamic": 1}
+    assert body["by_risk_level"] == {"low": 1, "high": 1}
+    assert body["latest_risk_task"]["id"] == "t-dynamic-1"
+    assert body["latest_risk_task"]["risk_score"] == 82
+    service.shutdown()

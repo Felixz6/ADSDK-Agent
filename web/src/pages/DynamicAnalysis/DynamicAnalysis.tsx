@@ -33,7 +33,7 @@ export default function DynamicAnalysis() {
   const taskId = searchParams.get('task_id') ?? undefined
   const localResp = useActiveResult('dynamic')
   const remote = useTaskReport(taskId)
-  const resp = remote.data?.report ?? localResp
+  const resp = taskId ? (remote.data?.report ?? null) : localResp
 
   if (taskId && remote.isLoading) return <GlassCard padding="none"><LoadingState title="正在加载动态报告…" /></GlassCard>
   if (taskId && remote.isError) return <GlassCard padding="none"><ErrorState icon={<AlertTriangle size={28} />} title="动态报告加载失败" description={remote.error.message} /></GlassCard>

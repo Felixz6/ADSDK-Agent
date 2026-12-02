@@ -48,7 +48,8 @@ export default function Reports() {
   // 报告页以「内存中最近一次活跃结果」为准;不限模式,动态/静态皆可查看元信息。
   const staticResp = useActiveResult2('static')
   const dynamicResp = useActiveResult2('dynamic')
-  const resp = remote.data?.report ?? dynamicResp ?? staticResp
+  const activeKind = useAnalysisStore((s) => s.kind)
+  const resp = taskId ? (remote.data?.report ?? null) : (dynamicResp ?? staticResp)
   const pushToast = useUIStore((s) => s.pushToast)
   const [tab, setTab] = useState<'rules' | 'report' | 'traffic'>('rules')
 
@@ -68,8 +69,7 @@ export default function Reports() {
   }
   if (!resp) return <NoActiveResultWrapper />
 
-  const kind = useAnalysisStore.getState().kind
-  const isDynamic = taskId ? resp.collection_status != null : kind === 'dynamic'
+  const isDynamic = taskId ? resp.collection_status != null : activeKind === 'dynamic'
   const strict = resp.strict_dynamic_findings
   const mild = resp.dynamic_findings
   const counts = countStatuses([...(strict?.rules ?? []), ...(mild?.rules ?? [])])
@@ -437,7 +437,7 @@ function M7BReportDiagnostics({
 }
 
 function NoActiveResultWrapper() {
-  return <NoActiveResult expected="dynamic" />
+  return <NoActiveResult expected="report" />
 }
 
 function DownloadLink({ href, label }: { href: string; label: string }) {

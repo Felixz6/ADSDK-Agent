@@ -21,7 +21,7 @@ export default function StaticAnalysis() {
   const taskId = searchParams.get('task_id') ?? undefined
   const localResp = useActiveResult('static')
   const remote = useTaskReport(taskId)
-  const resp = remote.data?.report ?? localResp
+  const resp = taskId ? (remote.data?.report ?? null) : localResp
   const pushToast = useUIStore((s) => s.pushToast)
 
   if (taskId && remote.isLoading) return renderShell(<LoadingState title="正在加载静态报告…" />)

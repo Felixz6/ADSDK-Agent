@@ -1,7 +1,6 @@
-import { lazy, Suspense, type ComponentType } from 'react'
+import { lazy } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { AppShell } from '@/AppShell'
-import { LoadingState } from '@/components/common/States'
 
 const HomePage = lazy(() => import('@/pages/Home/Home'))
 const DashboardPage = lazy(() => import('@/pages/Dashboard/Dashboard'))
@@ -16,52 +15,23 @@ const ReportsPage = lazy(() => import('@/pages/Reports/Reports'))
 const EnvironmentPage = lazy(() => import('@/pages/Environment/Environment'))
 const SettingsPage = lazy(() => import('@/pages/Settings/Settings'))
 
-function withShell(Page: ComponentType): ComponentType {
-  return function Wrapped() {
-    return (
-      <AppShell>
-        <Page />
-      </AppShell>
-    )
-  }
-}
-
-const HomeRoute = withShell(HomePage)
-const DashboardRoute = withShell(DashboardPage)
-const NewAnalysisRoute = withShell(NewAnalysisPage)
-const TasksRoute = withShell(TasksPage)
-const TaskDetailRoute = withShell(TaskDetailPage)
-const ComparisonRoute = withShell(ComparisonPage)
-const StaticAnalysisRoute = withShell(StaticAnalysisPage)
-const DynamicAnalysisRoute = withShell(DynamicAnalysisPage)
-const TrafficRoute = withShell(TrafficPage)
-const ReportsRoute = withShell(ReportsPage)
-const EnvironmentRoute = withShell(EnvironmentPage)
-const SettingsRoute = withShell(SettingsPage)
-
-function Lazy({ Component }: { Component: ComponentType }) {
-  return (
-    <Suspense fallback={<LoadingState title="正在加载页面…" />}>
-      <Component />
-    </Suspense>
-  )
-}
-
 export function AppRouter() {
   return (
     <Routes>
-      <Route path="/" element={<Lazy Component={HomeRoute} />} />
-      <Route path="/dashboard" element={<Lazy Component={DashboardRoute} />} />
-      <Route path="/analysis/new" element={<Lazy Component={NewAnalysisRoute} />} />
-      <Route path="/tasks" element={<Lazy Component={TasksRoute} />} />
-      <Route path="/tasks/:id" element={<Lazy Component={TaskDetailRoute} />} />
-      <Route path="/comparisons" element={<Lazy Component={ComparisonRoute} />} />
-      <Route path="/static" element={<Lazy Component={StaticAnalysisRoute} />} />
-      <Route path="/dynamic" element={<Lazy Component={DynamicAnalysisRoute} />} />
-      <Route path="/traffic" element={<Lazy Component={TrafficRoute} />} />
-      <Route path="/reports" element={<Lazy Component={ReportsRoute} />} />
-      <Route path="/environment" element={<Lazy Component={EnvironmentRoute} />} />
-      <Route path="/settings" element={<Lazy Component={SettingsRoute} />} />
+      <Route element={<AppShell />}>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/analysis/new" element={<NewAnalysisPage />} />
+        <Route path="/tasks" element={<TasksPage />} />
+        <Route path="/tasks/:id" element={<TaskDetailPage />} />
+        <Route path="/comparisons" element={<ComparisonPage />} />
+        <Route path="/static" element={<StaticAnalysisPage />} />
+        <Route path="/dynamic" element={<DynamicAnalysisPage />} />
+        <Route path="/traffic" element={<TrafficPage />} />
+        <Route path="/reports" element={<ReportsPage />} />
+        <Route path="/environment" element={<EnvironmentPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+      </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )
